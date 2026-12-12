@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<script src="https://p.trellocdn.com/power-up.min.js"></script>
+<script>
+TrelloPowerUp.initialize({
+  'board-buttons': function () {
+    return [{
+      text: 'Lavagna',
+      callback: function (t) {
+        return t.modal({ url: './lavagna.html', title: 'Lavagna', fullscreen: true });
+      }
+    }];
+  }
+});
+</script>

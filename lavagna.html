@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="it">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  html,body{height:100%;margin:0}
+  body{display:flex;flex-direction:column;font:14px system-ui,sans-serif;background:#dfe3e8;color:#172b4d}
+  nav{display:flex;flex-wrap:wrap;gap:6px;padding:8px;background:#fff;align-items:center}
+  button,select{font:inherit;padding:6px 10px;border:1px solid #b3bac5;border-radius:6px;background:#fff;color:inherit;cursor:pointer}
+  button[aria-pressed=true]{background:#172b4d;color:#fff}
+  .c{width:28px;height:28px;padding:0;border-radius:50%}
+  .c[aria-pressed=true]{outline:3px solid #4c9aff;outline-offset:1px}
+  #stato{margin-left:auto}
+  main{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;padding:8px}
+  canvas{background:#fff;touch-action:none;cursor:crosshair}
+  #testo{position:fixed;display:none;font:inherit;padding:4px;border:2px solid #4c9aff}
+</style>
+<nav>
+  <button data-t="penna" aria-pressed="true">Penna</button>
+  <button data-t="testo" aria-pressed="false">Testo</button>
+  <button data-t="gomma" aria-pressed="false">Gomma</button>
+  <span id="colori"></span>
+  <select id="spessore" aria-label="Spessore">
+    <option value="2">Sottile</option><option value="4" selected>Medio</option><option value="9">Grosso</option>
+  </select>
+  <button id="annulla">Annulla</button>
+  <button id="svuota">Svuota</button>
+  <button id="png">Scarica PNG</button>
+  <span id="stato" role="status"></span>
+</nav>
+<main><canvas width="1600" height="900"></canvas></main>
+<input id="testo" maxlength="80" aria-label="Testo da scrivere">
+<script src="https://p.trellocdn.com/power-up.min.js"></script>
+<script>
+const t = TrelloPowerUp.iframe();
+const $ = s => document.querySelector(s);
+const cv = $('canvas'), g = cv.getContext('2d'), campo = $('#testo');
+const COLORI = ['#172b4d','#de350b','#ff8b00','#f2c200','#00875a','#0065ff','#8f3fd1'];
+const LIMITE = 7900; // Trello: 8192 caratteri per i dati condivisi della bacheca
+let items = [], tratto = null, strumento = 'penna', colore = 0, miei = [], posTesto, coda = Promise.resolve();
+
+// Punti salvati come differenze in base 36 per risparmiare spazio
+function codifica(p){let x=0,y=0;return p.map(([a,b])=>{const s=(a-x).toString(36)+' '+(b-y).toString(36);x=a;y=b;return s}).join(' ')}
+function decodifica(s){const n=s.split(' ').map(v=>parseInt(v,36)),p=[];let x=0,y=0;for(let i=0;i<n.length;i+=2){x+=n[i];y+=n[i+1];p.push([x,y])}return p}
+// Semplificazione del tratto (Ramer-Douglas-Peucker)
+function semplifica(p){
+  if(p.length<3)return p;
+  const [a,b]=[p[0],p[p.length-1]];let max=0,k=0;
+  for(let i=1;i<p.length-1;i++){const d=distanza(p[i],a,b);if(d>max){max=d;k=i}}
+  return max>1.2?semplifica(p.slice(0,k+1)).slice(0,-1).concat(semplifica(p.slice(k))):[a,b];
+}
+function distanza([x,y],[x1,y1],[x2,y2]){
+  const dx=x2-x1,dy=y2-y1,l=dx*dx+dy*dy;
+  const u=l?Math.max(0,Math.min(1,((x-x1)*dx+(y-y1)*dy)/l)):0;
+  return Math.hypot(x-x1-u*dx,y-y1-u*dy);
+}
+// Coordinate salvate su 800x450, disegnate a risoluzione doppia
+function linea(p,c,w){
+  g.strokeStyle=COLORI[c];g.lineWidth=w*2;g.lineCap=g.lineJoin='round';g.beginPath();
+  g.moveTo(p[0][0]*2,p[0][1]*2);p.forEach(([x,y])=>g.lineTo(x*2,y*2));g.stroke();
+}
+function disegna(){
+  g.fillStyle='#fff';g.fillRect(0,0,1600,900);
+  for(const i of items){
+    if(i[0]===0)linea(decodifica(i[4]),i[2],i[3]);
+    else{g.fillStyle=COLORI[i[2]];g.font=`${i[3]*2}px system-ui,sans-serif`;g.textBaseline='top';g.fillText(i[6],i[4]*2,i[5]*2)}
+  }
+  if(tratto)linea(tratto,colore,+$('#spessore').value);
+}
+const leggi = () => t.get('board','shared','lavagna',[]);
+const spazio = () => $('#stato').textContent = `Spazio usato: ${Math.min(100,Math.round(JSON.stringify(items).length/LIMITE*100))}%`;
+// Rilegge prima di scrivere, per non cancellare il lavoro degli altri
+function modifica(fn){
+  coda = coda.then(async()=>{
+    const nuovi = fn(await leggi());
+    if(JSON.stringify(nuovi).length>LIMITE){$('#stato').textContent='Lavagna piena: cancella qualcosa. L’ultima modifica non è stata salvata.';disegna();return}
+    await t.set('board','shared','lavagna',nuovi);
+    items=nuovi;disegna();spazio();
+  }).catch(()=>{$('#stato').textContent='Salvataggio non riuscito. Riprova.';disegna()});
+}
+function aggiungi(i){miei.push(i[1]);items=items.concat([i]);disegna();modifica(v=>v.concat([i]))}
+const nuovoId = () => Math.random().toString(36).slice(2,7);
+function punto(e){const r=cv.getBoundingClientRect();return[Math.round((e.clientX-r.left)/r.width*800),Math.round((e.clientY-r.top)/r.height*450)]}
+function cancella(p){
+  const via=items.filter(i=>{
+    if(i[0]===1){g.font=`${i[3]}px system-ui,sans-serif`;return p[0]>=i[4]&&p[0]<=i[4]+g.measureText(i[6]).width&&p[1]>=i[5]&&p[1]<=i[5]+i[3]}
+    const q=decodifica(i[4]);return q.some((a,k)=>distanza(p,a,q[k+1]||a)<8);
+  }).map(i=>i[1]);
+  if(!via.length)return;
+  items=items.filter(i=>!via.includes(i[1]));disegna();
+  modifica(v=>v.filter(i=>!via.includes(i[1])));
+}
+cv.onpointerdown=e=>{
+  const p=punto(e);
+  if(strumento==='testo'){
+    e.preventDefault();posTesto=p;
+    Object.assign(campo.style,{display:'block',left:Math.min(e.clientX,innerWidth-200)+'px',top:e.clientY+'px'});
+    campo.value='';campo.focus();return;
+  }
+  cv.setPointerCapture(e.pointerId);
+  if(strumento==='gomma')cancella(p);else{tratto=[p];disegna()}
+};
+cv.onpointermove=e=>{
+  if(strumento==='gomma'&&e.buttons)cancella(punto(e));
+  else if(tratto){tratto.push(punto(e));disegna()}
+};
+cv.onpointerup=cv.onpointercancel=()=>{
+  if(!tratto)return;
+  const i=[0,nuovoId(),colore,+$('#spessore').value,codifica(semplifica(tratto))];
+  tratto=null;aggiungi(i);
+};
+function chiudiTesto(salva){
+  if(campo.style.display!=='block')return;
+  campo.style.display='none';
+  const s=campo.value.trim();
+  if(salva&&s)aggiungi([1,nuovoId(),colore,{2:16,4:24,9:40}[$('#spessore').value],...posTesto,s]);
+}
+campo.onkeydown=e=>{if(e.key==='Enter')chiudiTesto(true);if(e.key==='Escape'){e.stopPropagation();chiudiTesto(false)}};
+campo.onblur=()=>chiudiTesto(true);
+document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{
+  strumento=b.dataset.t;
+  document.querySelectorAll('[data-t]').forEach(x=>x.setAttribute('aria-pressed',x===b));
+});
+COLORI.forEach((c,n)=>{
+  const b=document.createElement('button');
+  b.className='c';b.style.background=c;b.setAttribute('aria-label','Colore '+(n+1));b.setAttribute('aria-pressed',n===0);
+  b.onclick=()=>{colore=n;document.querySelectorAll('.c').forEach(x=>x.setAttribute('aria-pressed',x===b))};
+  $('#colori').append(b,' ');
+});
+$('#annulla').onclick=()=>{const id=miei.pop();if(id)modifica(v=>v.filter(i=>i[1]!==id))};
+let timer;
+$('#svuota').onclick=e=>{
+  const b=e.target;clearTimeout(timer);
+  if(b.textContent==='Svuota'){b.textContent='Confermi? Cancella per tutti';timer=setTimeout(()=>b.textContent='Svuota',3000)}
+  else{b.textContent='Svuota';modifica(()=>[])}
+};
+$('#png').onclick=()=>{const a=document.createElement('a');a.href=cv.toDataURL('image/png');a.download='lavagna.png';a.click()};
+function adatta(){
+  const m=$('main'),s=Math.min((m.clientWidth-16)/1600,(m.clientHeight-16)/900);
+  cv.style.width=1600*s+'px';cv.style.height=900*s+'px';
+}
+addEventListener('resize',adatta);adatta();
+t.render(()=>leggi().then(v=>{items=v;disegna();spazio()}));
+</script>
+</html>
