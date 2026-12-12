@@ -2,9 +2,11 @@
 <meta charset="utf-8">
 <script src="https://p.trellocdn.com/power-up.min.js"></script>
 <script>
+const ICONA = 'https://vfilippo219-ops.github.io/lavagna-trello/icona-lavagna.png';
 TrelloPowerUp.initialize({
   'board-buttons': function () {
     return [{
+      icon: { dark: ICONA, light: ICONA },
       text: 'Lavagna',
       callback: function (t) {
         return t.modal({ url: './lavagna.html', title: 'Lavagna', fullscreen: true });
